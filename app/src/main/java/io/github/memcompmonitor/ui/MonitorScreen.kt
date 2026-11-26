@@ -61,6 +61,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.memcompmonitor.DEBUG_FIELDS
 import io.github.memcompmonitor.HISTORY_MAX
 import io.github.memcompmonitor.HistoryPoint
+import io.github.memcompmonitor.MEMINFO_FIELDS
+import io.github.memcompmonitor.VMSTAT_FIELDS
 import io.github.memcompmonitor.MonitorViewModel
 import io.github.memcompmonitor.PAGE_SIZE
 import io.github.memcompmonitor.Snapshot
@@ -98,6 +100,7 @@ fun MonitorScreen(vm: MonitorViewModel) {
             item { OverviewCard(snap) }
             item { ChartCard(state, onInterval = vm::setInterval) }
             item { MemoryCard(snap) }
+            item { PagingCard(snap, state.vmRates) }
             item { DebugCard(snap) }
             item { RawCard(snap) }
             item {
@@ -316,8 +319,14 @@ private fun MemoryCard(snap: Snapshot?) {
             Legend(cs.tertiary, "其他已用")
         }
         Spacer(Modifier.height(4.dp))
-        InfoRow("总内存", formatBytes(total), first = true)
-        InfoRow("可用内存", formatBytes(avail))
+        val mem = snap?.memInfo.orEmpty()
+        val shown = MEMINFO_FIELDS.filter { it.key in mem }
+        if (shown.isEmpty()) {
+            InfoRow("总内存", formatBytes(total), first = true)
+            InfoRow("可用内存", formatBytes(avail))
+        } else {
+            shown.forEachIndexed { i, f -> InfoRow(f.label, formatBytes(mem[f.key]), first = i == 0) }
+        }
         InfoRow(
             "memcomp 占总内存",
             if (total != null && total > 0 && pool != null) String.format(Locale.US, "%.1f%%", pool * 100.0 / total) else "–",
@@ -389,5 +398,46 @@ private fun RawCard(snap: Snapshot?) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PagingCard(snap: Snapshot?, rates: Map<String, Double>) {
+    SectionCard {
+        Text("换页与内存压力", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        var first = true
+        val psiSome = snap?.psiSome
+        val psiFull = snap?.psiFull
+        if (psiSome != null) {
+            InfoRow("内存压力 some（10 秒均值）", String.format(Locale.US, "%.2f%%", psiSome), first = true)
+            first = false
+        }
+        if (psiFull != null) {
+            InfoRow("内存压力 full（10 秒均值）", String.format(Locale.US, "%.2f%%", psiFull), first = first)
+            first = false
+        }
+        val vm = snap?.vmstat.orEmpty()
+        VMSTAT_FIELDS.filter { it.key in vm }.forEach { f ->
+            val total = vm[f.key] ?: 0L
+            val rate = rates[f.key]
+            val text = String.format(Locale.US, "%,d", total) +
+                (rate?.let { String.format(Locale.US, "  (%.0f/s)", it) } ?: "")
+            InfoRow(f.label, text, first = first)
+            first = false
+        }
+        if (first) {
+            Text(
+                "暂无数据",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "数值为开机以来的累计页数或次数，括号里是当前每秒变化量。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

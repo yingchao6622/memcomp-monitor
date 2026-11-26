@@ -23,6 +23,8 @@ data class UiState(
     val history: List<HistoryPoint> = emptyList(),
     val intervalMs: Long = 2000,
     val error: String? = null,
+    /** vmstat 计数每秒变化量 */
+    val vmRates: Map<String, Double> = emptyMap(),
 )
 
 const val HISTORY_MAX = 150
@@ -70,7 +72,12 @@ class MonitorViewModel : ViewModel() {
                 val hist = if (snap.logical != null && snap.pool != null)
                     (s.history + HistoryPoint(snap.logical, snap.pool)).takeLast(HISTORY_MAX)
                 else s.history
-                s.copy(status = status, snapshot = snap, history = hist, error = null)
+                val prev = s.snapshot
+                val rates = if (prev != null && snap.time > prev.time) {
+                    val dt = (snap.time - prev.time) / 1000.0
+                    snap.vmstat.mapNotNull { (k, v) -> prev.vmstat[k]?.let { k to ((v - it).coerceAtLeast(0) / dt) } }.toMap()
+                } else emptyMap()
+                s.copy(status = status, snapshot = snap, history = hist, error = null, vmRates = rates)
             }
         }.onFailure { e ->
             _state.update { it.copy(status = Status.ERROR, error = e.message ?: e.toString()) }

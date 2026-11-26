@@ -13,7 +13,9 @@ for f in events packed_swap_events placement_events admission_events; do
 done
 echo "##ls"; ls ${'$'}d
 fi
-echo "##meminfo"; grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
+echo "##meminfo"; cat /proc/meminfo
+echo "##vmstat"; grep -E '^(pswpin|pswpout|pgmajfault|pgfault|workingset_refault_anon|workingset_refault_file|pgsteal_kswapd|pgsteal_direct|allocstall_normal|allocstall_movable) ' /proc/vmstat
+echo "##psi"; cat /proc/pressure/memory
 """.trimIndent()
 
 data class Snapshot(
@@ -27,6 +29,13 @@ data class Snapshot(
     val memAvailable: Long?,
     val swapTotal: Long?,
     val swapFree: Long?,
+    /** /proc/meminfo 全部字段，单位已换成字节 */
+    val memInfo: Map<String, Long>,
+    /** /proc/vmstat 里与换页相关的累计计数 */
+    val vmstat: Map<String, Long>,
+    /** /proc/pressure/memory：some/full 的 avg10，单位 % */
+    val psiSome: Double?,
+    val psiFull: Double?,
     /** 文件名 -> (键 -> 值)，只有开启 CONFIG_MEMCOMP_DEBUG_STATS 时才有 */
     val debug: Map<String, Map<String, Long>>,
     val raw: String,
@@ -64,15 +73,23 @@ object MemcompParser {
             memAvailable = mem["MemAvailable"]?.times(1024),
             swapTotal = mem["SwapTotal"]?.times(1024),
             swapFree = mem["SwapFree"]?.times(1024),
+            memInfo = mem.mapValues { it.value * 1024 },
+            vmstat = keyValues(sections["vmstat"]),
+            psiSome = psi(sections["psi"], "some"),
+            psiFull = psi(sections["psi"], "full"),
             debug = debug,
             raw = text.trim(),
         )
     }
 
+    private fun psi(lines: List<String>?, kind: String): Double? =
+        lines?.firstOrNull { it.startsWith(kind) }
+            ?.let { Regex("avg10=([0-9.]+)").find(it)?.groupValues?.get(1)?.toDoubleOrNull() }
+
     /** 解析 "key value" 或 "Key:   value kB" 形式的行 */
     private fun keyValues(lines: List<String>?): Map<String, Long> {
         val out = LinkedHashMap<String, Long>()
-        val re = Regex("^([\\w.]+):?\\s+(-?\\d+)")
+        val re = Regex("^([\\w.()]+):?\\s+(-?\\d+)")
         lines?.forEach { l -> re.find(l)?.let { m -> m.groupValues[2].toLongOrNull()?.let { out[m.groupValues[1]] = it } } }
         return out
     }
@@ -113,4 +130,47 @@ val DEBUG_FIELDS = listOf(
     DebugField("packed_swap_events", "writeback_gate_open", "写回闸门", bool = true),
     DebugField("placement_events", "compress", "压缩尝试"),
     DebugField("placement_events", "normal_swap_fallback", "回退到普通 swap"),
+)
+
+/** /proc/meminfo 中要展示的字段 */
+data class MemField(val key: String, val label: String)
+
+val MEMINFO_FIELDS = listOf(
+    MemField("MemTotal", "总内存"),
+    MemField("MemAvailable", "可用内存"),
+    MemField("MemFree", "空闲内存"),
+    MemField("Buffers", "Buffers"),
+    MemField("Cached", "页缓存 Cached"),
+    MemField("SwapCached", "Swap 缓存"),
+    MemField("Active", "活跃 Active"),
+    MemField("Inactive", "非活跃 Inactive"),
+    MemField("Active(anon)", "活跃匿名页"),
+    MemField("Inactive(anon)", "非活跃匿名页"),
+    MemField("Active(file)", "活跃文件页"),
+    MemField("Inactive(file)", "非活跃文件页"),
+    MemField("AnonPages", "匿名页 AnonPages"),
+    MemField("Mapped", "已映射 Mapped"),
+    MemField("Shmem", "共享内存 Shmem"),
+    MemField("Dirty", "脏页 Dirty"),
+    MemField("Slab", "Slab"),
+    MemField("SReclaimable", "  可回收 Slab"),
+    MemField("SUnreclaim", "  不可回收 Slab"),
+    MemField("KernelStack", "内核栈"),
+    MemField("PageTables", "页表"),
+    MemField("VmallocUsed", "Vmalloc 已用"),
+    MemField("CmaTotal", "CMA 总量"),
+    MemField("CmaFree", "CMA 空闲"),
+)
+
+data class VmField(val key: String, val label: String)
+
+val VMSTAT_FIELDS = listOf(
+    VmField("pswpout", "换出页 pswpout"),
+    VmField("pswpin", "换入页 pswpin"),
+    VmField("workingset_refault_anon", "匿名页回填 refault"),
+    VmField("workingset_refault_file", "文件页回填 refault"),
+    VmField("pgmajfault", "主缺页 majfault"),
+    VmField("pgsteal_kswapd", "kswapd 回收页"),
+    VmField("pgsteal_direct", "直接回收页"),
+    VmField("allocstall_normal", "分配卡顿 allocstall"),
 )
