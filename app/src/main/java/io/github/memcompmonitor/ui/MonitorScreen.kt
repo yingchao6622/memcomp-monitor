@@ -95,8 +95,7 @@ fun MonitorScreen(vm: MonitorViewModel) {
         ) {
             val snap = state.snapshot
             banner(state)?.let { msg -> item { Banner(msg) } }
-            item { HeroCard(snap) }
-            item { StatGrid(snap) }
+            item { OverviewCard(snap) }
             item { ChartCard(state, onInterval = vm::setInterval) }
             item { MemoryCard(snap) }
             item { DebugCard(snap) }
@@ -104,7 +103,7 @@ fun MonitorScreen(vm: MonitorViewModel) {
             item {
                 Text(
                     "数据来自 /sys/kernel/mm/memcomp。原始数据和压缩后两项包含已写回 swap 的条目，" +
-                        "不等于当前占用的 RAM；约节省内存 = 原始数据 − 池占用，仅作参考。",
+                        "不等于当前占用的 RAM；约节省 = 原始数据 − 内存占用（zsmalloc 池），仅作参考。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -157,42 +156,15 @@ private fun Banner(msg: String) {
 }
 
 @Composable
-private fun HeroCard(snap: Snapshot?) {
-    val ratio = snap?.ratio
-    val target = if (ratio != null && ratio > 0) (1 - 1 / ratio).toFloat().coerceIn(0f, 1f) else 0f
-    val progress by animateFloatAsState(target, tween(600), label = "ring")
+private fun OverviewCard(snap: Snapshot?) {
     val cs = MaterialTheme.colorScheme
     Card(
         shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(containerColor = cs.primaryContainer, contentColor = cs.onPrimaryContainer),
     ) {
-        Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(132.dp), contentAlignment = Alignment.Center) {
-                val track = cs.onPrimaryContainer.copy(alpha = 0.14f)
-                val bar = cs.primary
-                Canvas(Modifier.fillMaxSize()) {
-                    val sw = 12.dp.toPx()
-                    val inset = sw / 2
-                    val arcSize = Size(size.width - sw, size.height - sw)
-                    drawArc(track, 0f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(sw))
-                    drawArc(bar, -90f, 360f * progress, false, Offset(inset, inset), arcSize, style = Stroke(sw, cap = StrokeCap.Round))
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        ratio?.let { String.format(Locale.US, "%.2f×", it) } ?: "–",
-                        fontSize = 28.sp, fontWeight = FontWeight.Medium,
-                    )
-                    Text("压缩比", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            Spacer(Modifier.width(20.dp))
-            Column {
-                Text("约节省内存", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    formatBytes(snap?.saved), fontSize = 30.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(8.dp))
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("压缩概览", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Surface(shape = RoundedCornerShape(8.dp), color = cs.primary, contentColor = cs.onPrimary) {
                     Text(
                         snap?.compressor ?: "–",
@@ -201,41 +173,29 @@ private fun HeroCard(snap: Snapshot?) {
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun StatGrid(snap: Snapshot?) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StatCard("原始数据", formatBytes(snap?.logical), "logical", Modifier.weight(1f))
-            StatCard("压缩后", formatBytes(snap?.compressed), "compressed", Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StatCard("池占用", formatBytes(snap?.pool), "zsmalloc pool", Modifier.weight(1f))
-            StatCard(
-                "有效压缩比",
-                snap?.effectiveRatio?.let { String.format(Locale.US, "%.2f×", it) } ?: "–",
-                "原始 ÷ 池占用", Modifier.weight(1f),
+            Spacer(Modifier.height(4.dp))
+            val divider = cs.onPrimaryContainer.copy(alpha = 0.12f)
+            OverviewRow("原始数据大小", formatBytes(snap?.logical), divider, first = true)
+            OverviewRow("压缩后大小", formatBytes(snap?.compressed), divider)
+            OverviewRow("压缩比", snap?.ratio?.let { String.format(Locale.US, "%.2f : 1", it) } ?: "–", divider)
+            OverviewRow("内存占用", formatBytes(snap?.pool), divider)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "约节省 " + formatBytes(snap?.saved) +
+                    (snap?.effectiveRatio?.let { String.format(Locale.US, "（按内存占用算 %.2f : 1）", it) } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onPrimaryContainer.copy(alpha = 0.8f),
             )
         }
     }
 }
 
 @Composable
-private fun StatCard(label: String, value: String, hint: String, modifier: Modifier) {
-    Card(
-        modifier,
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
-            Text(value, fontSize = 22.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+private fun OverviewRow(name: String, value: String, divider: Color, first: Boolean = false) {
+    if (!first) HorizontalDivider(color = divider)
+    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 24.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -273,7 +233,7 @@ private fun ChartCard(state: UiState, onInterval: (Long) -> Unit) {
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Legend(MaterialTheme.colorScheme.primary, "原始数据")
-            Legend(MaterialTheme.colorScheme.tertiary, "池占用")
+            Legend(MaterialTheme.colorScheme.tertiary, "内存占用")
         }
     }
 }
@@ -359,7 +319,7 @@ private fun MemoryCard(snap: Snapshot?) {
         InfoRow("总内存", formatBytes(total), first = true)
         InfoRow("可用内存", formatBytes(avail))
         InfoRow(
-            "池占总内存",
+            "memcomp 占总内存",
             if (total != null && total > 0 && pool != null) String.format(Locale.US, "%.1f%%", pool * 100.0 / total) else "–",
         )
         val st = snap?.swapTotal
