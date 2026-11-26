@@ -1,0 +1,84 @@
+package io.github.memcompmonitor
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class Status { CONNECTING, LIVE, NO_ROOT, MISSING, ERROR }
+
+data class HistoryPoint(val logical: Long, val pool: Long)
+
+data class UiState(
+    val status: Status = Status.CONNECTING,
+    val snapshot: Snapshot? = null,
+    val history: List<HistoryPoint> = emptyList(),
+    val intervalMs: Long = 2000,
+    val error: String? = null,
+)
+
+const val HISTORY_MAX = 150
+
+class MonitorViewModel : ViewModel() {
+    private val shell = RootShell()
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+    private var job: Job? = null
+
+    fun start() {
+        if (job?.isActive == true) return
+        // 上次没拿到 root 的话，回到前台时重新申请一次
+        if (shell.isRoot == false) shell.close()
+        job = viewModelScope.launch {
+            while (isActive) {
+                poll()
+                delay(_state.value.intervalMs)
+            }
+        }
+    }
+
+    fun stop() {
+        job?.cancel()
+        job = null
+    }
+
+    fun setInterval(ms: Long) {
+        _state.update { it.copy(intervalMs = ms) }
+        stop(); start()
+    }
+
+    private suspend fun poll() {
+        val result = withContext(Dispatchers.IO) {
+            runCatching { shell.run(READ_SCRIPT) }
+        }
+        result.onSuccess { text ->
+            val snap = MemcompParser.parse(text)
+            val status = when {
+                snap.present -> Status.LIVE
+                shell.isRoot == false -> Status.NO_ROOT
+                else -> Status.MISSING
+            }
+            _state.update { s ->
+                val hist = if (snap.logical != null && snap.pool != null)
+                    (s.history + HistoryPoint(snap.logical, snap.pool)).takeLast(HISTORY_MAX)
+                else s.history
+                s.copy(status = status, snapshot = snap, history = hist, error = null)
+            }
+        }.onFailure { e ->
+            _state.update { it.copy(status = Status.ERROR, error = e.message ?: e.toString()) }
+        }
+    }
+
+    override fun onCleared() {
+        stop()
+        shell.close()
+    }
+}

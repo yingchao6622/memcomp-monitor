@@ -1,0 +1,116 @@
+package io.github.memcompmonitor
+
+const val MEMCOMP_DIR = "/sys/kernel/mm/memcomp"
+const val PAGE_SIZE = 4096L
+
+val READ_SCRIPT = """
+d=$MEMCOMP_DIR
+if [ ! -d ${'$'}d ]; then echo "##missing"; else
+echo "##stat"; cat ${'$'}d/stat
+echo "##compressor"; cat ${'$'}d/compressor
+for f in events packed_swap_events placement_events admission_events; do
+  if [ -r ${'$'}d/${'$'}f ]; then echo "##${'$'}f"; cat ${'$'}d/${'$'}f; fi
+done
+echo "##ls"; ls ${'$'}d
+fi
+echo "##meminfo"; grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
+""".trimIndent()
+
+data class Snapshot(
+    val time: Long,
+    val present: Boolean,
+    val logical: Long?,
+    val compressed: Long?,
+    val pool: Long?,
+    val compressor: String?,
+    val memTotal: Long?,
+    val memAvailable: Long?,
+    val swapTotal: Long?,
+    val swapFree: Long?,
+    /** 文件名 -> (键 -> 值)，只有开启 CONFIG_MEMCOMP_DEBUG_STATS 时才有 */
+    val debug: Map<String, Map<String, Long>>,
+    val raw: String,
+) {
+    val ratio: Double? get() = if (logical != null && compressed != null && compressed > 0) logical.toDouble() / compressed else null
+    val effectiveRatio: Double? get() = if (logical != null && pool != null && pool > 0) logical.toDouble() / pool else null
+    val saved: Long? get() = if (logical != null && pool != null) logical - pool else null
+    val hasDebug: Boolean get() = debug.isNotEmpty()
+}
+
+object MemcompParser {
+    private val DEBUG_FILES = setOf("events", "packed_swap_events", "placement_events", "admission_events")
+
+    fun parse(text: String, time: Long = System.currentTimeMillis()): Snapshot {
+        val sections = LinkedHashMap<String, MutableList<String>>()
+        var cur: MutableList<String>? = null
+        for (line in text.lineSequence()) {
+            if (line.startsWith("##")) {
+                cur = mutableListOf<String>().also { sections[line.removePrefix("##").trim()] = it }
+            } else if (line.isNotBlank()) {
+                cur?.add(line.trim())
+            }
+        }
+        val stat = sections["stat"]?.firstOrNull()?.split(Regex("\\s+"))?.map { it.toLongOrNull() }
+        val mem = keyValues(sections["meminfo"])
+        val debug = sections.filterKeys { it in DEBUG_FILES }.mapValues { keyValues(it.value) }
+        return Snapshot(
+            time = time,
+            present = "missing" !in sections && "stat" in sections,
+            logical = stat?.getOrNull(0),
+            compressed = stat?.getOrNull(1),
+            pool = stat?.getOrNull(2),
+            compressor = sections["compressor"]?.firstOrNull(),
+            memTotal = mem["MemTotal"]?.times(1024),
+            memAvailable = mem["MemAvailable"]?.times(1024),
+            swapTotal = mem["SwapTotal"]?.times(1024),
+            swapFree = mem["SwapFree"]?.times(1024),
+            debug = debug,
+            raw = text.trim(),
+        )
+    }
+
+    /** 解析 "key value" 或 "Key:   value kB" 形式的行 */
+    private fun keyValues(lines: List<String>?): Map<String, Long> {
+        val out = LinkedHashMap<String, Long>()
+        val re = Regex("^([\\w.]+):?\\s+(-?\\d+)")
+        lines?.forEach { l -> re.find(l)?.let { m -> m.groupValues[2].toLongOrNull()?.let { out[m.groupValues[1]] = it } } }
+        return out
+    }
+}
+
+fun formatBytes(bytes: Long?): String {
+    if (bytes == null) return "–"
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    var v = kotlin.math.abs(bytes.toDouble())
+    var i = 0
+    while (v >= 1024 && i < units.size - 1) { v /= 1024; i++ }
+    val num = when {
+        i == 0 || v >= 100 -> String.format(java.util.Locale.US, "%.0f", v)
+        v >= 10 -> String.format(java.util.Locale.US, "%.1f", v)
+        else -> String.format(java.util.Locale.US, "%.2f", v)
+    }
+    return (if (bytes < 0) "−" else "") + num + " " + units[i]
+}
+
+/** 详细计数器里要展示的条目：文件、键、中文名、是否以页为单位 */
+data class DebugField(val file: String, val key: String, val label: String, val pages: Boolean = false, val bool: Boolean = false)
+
+val DEBUG_FIELDS = listOf(
+    DebugField("events", "enabled", "已启用", bool = true),
+    DebugField("events", "samefill_pages", "同值页（无需存储）", pages = true),
+    DebugField("events", "raw_pages", "未压缩存储页", pages = true),
+    DebugField("events", "shmem_pages", "shmem / tmpfs 页", pages = true),
+    DebugField("events", "folio_owner_pages", "保留 folio 的页", pages = true),
+    DebugField("events", "pending_pages", "待处理页", pages = true),
+    DebugField("events", "swapped_entries", "已写回 swap 的条目"),
+    DebugField("events", "incompressible", "不可压缩事件"),
+    DebugField("events", "compress_fail", "压缩失败"),
+    DebugField("events", "zs_fail", "zsmalloc 分配失败"),
+    DebugField("events", "comp_ctx_count", "压缩上下文数"),
+    DebugField("packed_swap_events", "writeback_pool_pages", "池占用页数", pages = true),
+    DebugField("packed_swap_events", "writeback_payloads", "写回 swap 的条目"),
+    DebugField("packed_swap_events", "writeback_packed_payloads", "打包写回的条目"),
+    DebugField("packed_swap_events", "writeback_gate_open", "写回闸门", bool = true),
+    DebugField("placement_events", "compress", "压缩尝试"),
+    DebugField("placement_events", "normal_swap_fallback", "回退到普通 swap"),
+)
