@@ -12,7 +12,11 @@ for f in events packed_swap_events placement_events admission_events; do
   if [ -r ${'$'}d/${'$'}f ]; then echo "##${'$'}f"; cat ${'$'}d/${'$'}f; fi
 done
 echo "##ls"; ls ${'$'}d
+echo "##async_enabled"; cat ${'$'}d/async_enabled 2>/dev/null
 fi
+echo "##kcompressd"
+p=${'$'}(grep -lx kcompressd /proc/[0-9]*/comm 2>/dev/null | head -n 1)
+if [ -n "${'$'}p" ]; then p=${'$'}{p%/comm}; echo "pid ${'$'}{p#/proc/}"; awk '{print "cputicks", ${'$'}14 + ${'$'}15}' ${'$'}p/stat; fi
 echo "##meminfo"; cat /proc/meminfo
 echo "##vmstat"; grep -E '^(pswpin|pswpout|pgmajfault|pgfault|workingset_refault_anon|workingset_refault_file|pgsteal_kswapd|pgsteal_direct|allocstall_normal|allocstall_movable) ' /proc/vmstat
 echo "##psi"; cat /proc/pressure/memory
@@ -38,6 +42,11 @@ data class Snapshot(
     val psiFull: Double?,
     /** 文件名 -> (键 -> 值)，只有开启 CONFIG_MEMCOMP_DEBUG_STATS 时才有 */
     val debug: Map<String, Map<String, Long>>,
+    /** /sys/kernel/mm/memcomp/async_enabled：1 / 0 / unavailable */
+    val asyncEnabled: String?,
+    /** kcompressd 线程的 pid 和累计 CPU 时间（USER_HZ 节拍），没找到线程时为 null */
+    val kcompressdPid: Long?,
+    val kcompressdTicks: Long?,
     val raw: String,
 ) {
     val ratio: Double? get() = if (logical != null && compressed != null && compressed > 0) logical.toDouble() / compressed else null
@@ -78,6 +87,9 @@ object MemcompParser {
             psiSome = psi(sections["psi"], "some"),
             psiFull = psi(sections["psi"], "full"),
             debug = debug,
+            asyncEnabled = sections["async_enabled"]?.firstOrNull(),
+            kcompressdPid = keyValues(sections["kcompressd"])["pid"],
+            kcompressdTicks = keyValues(sections["kcompressd"])["cputicks"],
             raw = text.trim(),
         )
     }

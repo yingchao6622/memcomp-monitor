@@ -101,6 +101,7 @@ fun MonitorScreen(vm: MonitorViewModel) {
             item { ChartCard(state, onInterval = vm::setInterval) }
             item { MemoryCard(snap) }
             item { PagingCard(snap, state.vmRates) }
+            item { KcompressdCard(snap) }
             item { DebugCard(snap) }
             item { RawCard(snap) }
             item {
@@ -436,6 +437,58 @@ private fun PagingCard(snap: Snapshot?, rates: Map<String, Double>) {
         Spacer(Modifier.height(4.dp))
         Text(
             "数值为开机以来的累计页数或次数，括号里是当前每秒变化量。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** kcompressd：内核把 kswapd 的压缩批次交给这个线程在别的核上做（Sakura 内核 52 号补丁） */
+@Composable
+private fun KcompressdCard(snap: Snapshot?) {
+    SectionCard {
+        Text("kcompressd 异步压缩", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        val pid = snap?.kcompressdPid
+        InfoRow("线程", if (pid != null) "运行中 · pid $pid" else "没有找到", first = true)
+        val asyncOn = snap?.asyncEnabled
+        InfoRow(
+            "异步压缩开关",
+            when (asyncOn) {
+                null -> "–"
+                "1" -> "开"
+                "0" -> "关"
+                "unavailable" -> "不可用"
+                else -> asyncOn
+            },
+        )
+        snap?.kcompressdTicks?.let {
+            InfoRow("累计 CPU 时间", String.format(Locale.US, "%.1f 秒", it / 100.0))
+        }
+        val ev = snap?.debug?.get("events").orEmpty()
+        val batches = ev["async_batches"]
+        if (batches != null) {
+            fun avgUs(key: String): String {
+                val ns = ev[key] ?: return "–"
+                return if (batches > 0) String.format(Locale.US, "%.0f µs", ns / 1000.0 / batches) else "–"
+            }
+            fun maxUs(key: String): String = ev[key]?.let { String.format(Locale.US, "%.0f µs", it / 1000.0) } ?: "–"
+            InfoRow("交给它的批次", String.format(Locale.US, "%,d", batches))
+            ev["async_compressible_pages"]?.let { InfoRow("其中要压缩的页", String.format(Locale.US, "%,d 页", it)) }
+            InfoRow("每批平均排队", avgUs("async_queue_ns"))
+            InfoRow("每批平均压缩", avgUs("async_work_ns") + " · 最长 " + maxUs("async_work_max_ns"))
+            InfoRow("kswapd 每批平均等待", avgUs("async_wait_ns") + " · 最长 " + maxUs("async_wait_max_ns"))
+            ev["async_queue_fail"]?.let { InfoRow("交接失败（退回同步）", String.format(Locale.US, "%,d", it)) }
+            ev["async_pool_empty"]?.let { InfoRow("批次用完（退回同步）", String.format(Locale.US, "%,d", it)) }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (pid == null)
+                "当前内核没有 kcompressd 线程。Sakura 内核从带 52 号补丁的版本起会有；" +
+                    "旧版本的异步压缩跑在 kswapd 同一个核上的工作队列里。"
+            else
+                "kswapd 填好一批页就交给 kcompressd 在别的核上压缩，自己接着回收下一批。" +
+                    "批次数一直在涨说明它在干活；kswapd 等待时间越短，回收越不容易卡。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
