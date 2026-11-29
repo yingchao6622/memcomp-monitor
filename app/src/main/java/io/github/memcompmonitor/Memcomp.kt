@@ -16,6 +16,9 @@ fi
 echo "##meminfo"; cat /proc/meminfo
 echo "##vmstat"; grep -E '^(pswpin|pswpout|pgmajfault|pgfault|workingset_refault_anon|workingset_refault_file|pgsteal_kswapd|pgsteal_direct|allocstall_normal|allocstall_movable) ' /proc/vmstat
 echo "##psi"; cat /proc/pressure/memory
+for f in /sys/block/zram*/sddc_stat; do
+  if [ -r ${'$'}f ]; then z=${'$'}{f#/sys/block/}; echo "##sddc:${'$'}{z%%/*}"; cat ${'$'}f; fi
+done
 """.trimIndent()
 
 data class Snapshot(
@@ -38,12 +41,15 @@ data class Snapshot(
     val psiFull: Double?,
     /** 文件名 -> (键 -> 值)，只有开启 CONFIG_MEMCOMP_DEBUG_STATS 时才有 */
     val debug: Map<String, Map<String, Long>>,
+    /** zram 设备名 -> /sys/block/<zramX>/sddc_stat 的字段（Crystal HybridSwap 内核才有） */
+    val sddc: Map<String, Map<String, Long>> = emptyMap(),
     val raw: String,
 ) {
     val ratio: Double? get() = if (logical != null && compressed != null && compressed > 0) logical.toDouble() / compressed else null
     val effectiveRatio: Double? get() = if (logical != null && pool != null && pool > 0) logical.toDouble() / pool else null
     val saved: Long? get() = if (logical != null && pool != null) logical - pool else null
     val hasDebug: Boolean get() = debug.isNotEmpty()
+    val hasSddc: Boolean get() = sddc.isNotEmpty()
 }
 
 object MemcompParser {
@@ -78,6 +84,10 @@ object MemcompParser {
             psiSome = psi(sections["psi"], "some"),
             psiFull = psi(sections["psi"], "full"),
             debug = debug,
+            sddc = sections.filterKeys { it.startsWith("sddc:") }
+                .map { (k, v) -> k.removePrefix("sddc:") to keyValues(v) }
+                .filter { it.second.isNotEmpty() }
+                .toMap(),
             raw = text.trim(),
         )
     }
@@ -130,6 +140,67 @@ val DEBUG_FIELDS = listOf(
     DebugField("packed_swap_events", "writeback_gate_open", "写回闸门", bool = true),
     DebugField("placement_events", "compress", "压缩尝试"),
     DebugField("placement_events", "normal_swap_fallback", "回退到普通 swap"),
+)
+
+/**
+ * sddc_stat 中要展示的字段。节点格式是每行 "name: value"，字段含义见内核
+ * drivers/crystalfrostwork/crystal_hybridswap/sddc/DESIGN.md 第 10 节。
+ */
+data class SddcField(val key: String, val label: String, val bytes: Boolean = false, val bool: Boolean = false)
+
+data class SddcGroup(val title: String, val fields: List<SddcField>)
+
+val SDDC_GROUPS = listOf(
+    SddcGroup("当前驻留", listOf(
+        SddcField("enabled", "SDDC 运行中", bool = true),
+        SddcField("saved_bytes", "当前节省", bytes = true),
+        SddcField("refs", "引用对象数"),
+        SddcField("ref_bytes", "引用对象大小", bytes = true),
+        SddcField("aliases", "alias 槽（完全相同）"),
+        SddcField("deltas", "delta 槽（相似差分）"),
+        SddcField("delta_bytes", "delta 数据大小", bytes = true),
+        SddcField("wb_aliases", "已写回 ZMS 的 alias"),
+        SddcField("wb_alias_bytes", "已写回 alias 大小", bytes = true),
+        SddcField("wb_deltas", "已写回 ZMS 的 delta"),
+        SddcField("wb_delta_bytes", "已写回 delta 大小", bytes = true),
+        SddcField("wb_ref_pins", "写回占用的引用"),
+        SddcField("wb_ref_pin_bytes", "写回占用的引用大小", bytes = true),
+    )),
+    SddcGroup("累计效果", listOf(
+        SddcField("saved_bytes_total", "累计节省", bytes = true),
+        SddcField("alias_attempts", "alias 尝试"),
+        SddcField("alias_hits", "alias 命中"),
+        SddcField("delta_attempts", "delta 尝试"),
+        SddcField("delta_matches", "delta 相似候选"),
+        SddcField("delta_hits", "delta 命中"),
+        SddcField("delta_no_gain", "delta 无收益"),
+        SddcField("delta_small_rejects", "过小未做 delta"),
+        SddcField("released_aliases", "已释放 alias"),
+        SddcField("released_deltas", "已释放 delta"),
+        SddcField("released_saved_bytes", "已释放的节省量", bytes = true),
+    )),
+    SddcGroup("观察队列", listOf(
+        SddcField("pending", "待处理"),
+        SddcField("pending_max", "待处理峰值"),
+        SddcField("queued", "入队"),
+        SddcField("coalesced", "合并的重复请求"),
+        SddcField("observed", "已处理"),
+        SddcField("indexed", "加入候选索引"),
+        SddcField("stale", "处理中失效"),
+        SddcField("ineligible", "不符合条件"),
+        SddcField("dropped", "丢弃"),
+        SddcField("worker_runs", "工作线程运行次数"),
+    )),
+    SddcGroup("失败与校验", listOf(
+        SddcField("conversion_failures", "转换失败"),
+        SddcField("decode_failures", "解码失败"),
+        SddcField("flatten_failures", "写回前还原失败"),
+        SddcField("limit_rejects", "内存上限拒绝"),
+        SddcField("integrity_checks", "完整性校验"),
+        SddcField("integrity_failures", "完整性校验失败"),
+        SddcField("integrity_skipped", "跳过校验"),
+        SddcField("integrity_hash_failures", "哈希校验失败"),
+    )),
 )
 
 /** /proc/meminfo 中要展示的字段 */

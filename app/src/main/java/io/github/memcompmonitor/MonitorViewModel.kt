@@ -64,7 +64,7 @@ class MonitorViewModel : ViewModel() {
         result.onSuccess { text ->
             val snap = MemcompParser.parse(text)
             val status = when {
-                snap.present -> Status.LIVE
+                snap.present || snap.hasSddc -> Status.LIVE
                 shell.isRoot == false -> Status.NO_ROOT
                 else -> Status.MISSING
             }

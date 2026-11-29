@@ -65,6 +65,7 @@ import io.github.memcompmonitor.MEMINFO_FIELDS
 import io.github.memcompmonitor.VMSTAT_FIELDS
 import io.github.memcompmonitor.MonitorViewModel
 import io.github.memcompmonitor.PAGE_SIZE
+import io.github.memcompmonitor.SDDC_GROUPS
 import io.github.memcompmonitor.Snapshot
 import io.github.memcompmonitor.Status
 import io.github.memcompmonitor.UiState
@@ -99,6 +100,7 @@ fun MonitorScreen(vm: MonitorViewModel) {
             banner(state)?.let { msg -> item { Banner(msg) } }
             item { OverviewCard(snap) }
             item { ChartCard(state, onInterval = vm::setInterval) }
+            if (snap?.hasSddc == true) item { SddcCard(snap.sddc) }
             item { MemoryCard(snap) }
             item { PagingCard(snap, state.vmRates) }
             item { DebugCard(snap) }
@@ -117,6 +119,8 @@ fun MonitorScreen(vm: MonitorViewModel) {
 }
 
 private fun banner(state: UiState): String? = when (state.status) {
+    Status.LIVE -> if (state.snapshot?.present == false && state.snapshot.hasSddc)
+        "没有找到 /sys/kernel/mm/memcomp，当前内核使用的是 zram（Crystal HybridSwap），下面只显示 SDDC 统计。" else null
     Status.NO_ROOT -> "没有拿到 root 权限。请在 KernelSU / Magisk / APatch 中给本应用授予超级用户权限，然后重新打开。"
     Status.MISSING -> "没有找到 /sys/kernel/mm/memcomp。当前内核可能没有启用 CONFIG_MEMCOMP，或者 memcomp 初始化失败（可在 dmesg 中搜索 \"memcomp:\"）。"
     Status.ERROR -> "读取失败：" + (state.error ?: "未知错误")
@@ -374,6 +378,80 @@ private fun DebugCard(snap: Snapshot?) {
             }
         }
     }
+}
+
+@Composable
+private fun SddcCard(devices: Map<String, Map<String, Long>>) {
+    var more by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+    Card(
+        Modifier.fillMaxWidth().animateContentSize(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("SDDC 相似性压缩", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(
+                    if (more) "收起 ▴" else "全部 ▾",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.primary,
+                    modifier = Modifier.clickable { more = !more }.padding(4.dp),
+                )
+            }
+            devices.forEach { (dev, v) ->
+                Spacer(Modifier.height(8.dp))
+                if (devices.size > 1) {
+                    Text(dev, style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                }
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("当前节省", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    Text(formatBytes(v["saved_bytes"]), fontSize = 24.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+                if (v["enabled"] == 0L) {
+                    Text(
+                        "$dev 上的 SDDC 没有运行（内核未编入、当前压缩算法不支持 delta，或正在停止），数值都是 0。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                val groups = if (more) SDDC_GROUPS else SDDC_GROUPS.take(2)
+                groups.forEach { g ->
+                    val rows = g.fields.mapNotNull { f -> v[f.key]?.let { f to it } }
+                    if (rows.isEmpty()) return@forEach
+                    Spacer(Modifier.height(12.dp))
+                    Text(g.title, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
+                    rows.forEachIndexed { i, (f, value) ->
+                        val text = when {
+                            f.bool -> if (value != 0L) "是" else "否"
+                            f.bytes -> formatBytes(value)
+                            else -> String.format(Locale.US, "%,d", value) + hitRate(f.key, value, v)
+                        }
+                        InfoRow(f.label, text, first = i == 0)
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "数据来自 /sys/block/zramX/sddc_stat。alias 是与已有压缩流完全相同的页，只保留一份引用；" +
+                    "delta 是与引用相似的页，只存差分。当前节省 = 这些页原本的压缩大小减去现在实际占用；" +
+                    "累计类计数在 zram 重置后清零。",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** alias_hits / delta_hits 后面附上命中率 */
+private fun hitRate(key: String, hits: Long, v: Map<String, Long>): String {
+    val attempts = when (key) {
+        "alias_hits" -> v["alias_attempts"]
+        "delta_hits" -> v["delta_attempts"]
+        else -> null
+    } ?: return ""
+    if (attempts <= 0) return ""
+    return String.format(Locale.US, "  (%.1f%%)", hits * 100.0 / attempts)
 }
 
 @Composable
