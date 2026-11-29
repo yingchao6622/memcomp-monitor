@@ -66,6 +66,7 @@ import io.github.memcompmonitor.VMSTAT_FIELDS
 import io.github.memcompmonitor.MonitorViewModel
 import io.github.memcompmonitor.PAGE_SIZE
 import io.github.memcompmonitor.SDDC_GROUPS
+import io.github.memcompmonitor.MEMCOMP_SDDC_LABELS
 import io.github.memcompmonitor.Snapshot
 import io.github.memcompmonitor.Status
 import io.github.memcompmonitor.UiState
@@ -100,6 +101,7 @@ fun MonitorScreen(vm: MonitorViewModel) {
             banner(state)?.let { msg -> item { Banner(msg) } }
             item { OverviewCard(snap) }
             item { ChartCard(state, onInterval = vm::setInterval) }
+            if (snap?.memcompSddc?.isNotEmpty() == true) item { MemcompSddcCard(snap.memcompSddc) }
             if (snap?.hasSddc == true) item { SddcCard(snap.sddc) }
             item { MemoryCard(snap) }
             item { PagingCard(snap, state.vmRates) }
@@ -440,6 +442,32 @@ private fun SddcCard(devices: Map<String, Map<String, Long>>) {
                 color = cs.onSurfaceVariant,
             )
         }
+    }
+}
+
+@Composable
+private fun MemcompSddcCard(v: Map<String, Long>) {
+    val cs = MaterialTheme.colorScheme
+    SectionCard {
+        Text("memcomp SDDC", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        v.entries.forEachIndexed { i, (key, value) ->
+            val text = when {
+                key == "enabled" -> if (value != 0L) "是" else "否"
+                key.endsWith("_bytes") -> formatBytes(value)
+                key == "deltas" -> String.format(Locale.US, "%,d", value) +
+                    (v["delta_attempts"]?.takeIf { it > 0 }?.let { String.format(Locale.US, "  (%.1f%%)", value * 100.0 / it) } ?: "")
+                else -> String.format(Locale.US, "%,d", value)
+            }
+            InfoRow(MEMCOMP_SDDC_LABELS[key] ?: key, text, first = i == 0)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "数据来自 /sys/kernel/mm/memcomp/sddc。这个节点没有公开源码，中文名是按字段名推断的；" +
+                "deltas 后括号里是 delta 成功数占尝试数的比例。",
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+        )
     }
 }
 
