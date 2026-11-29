@@ -8,6 +8,7 @@ d=$MEMCOMP_DIR
 if [ ! -d ${'$'}d ]; then echo "##missing"; else
 echo "##stat"; cat ${'$'}d/stat
 echo "##compressor"; cat ${'$'}d/compressor
+if [ -r ${'$'}d/sddc ]; then echo "##memcomp_sddc"; cat ${'$'}d/sddc; fi
 for f in events packed_swap_events placement_events admission_events; do
   if [ -r ${'$'}d/${'$'}f ]; then echo "##${'$'}f"; cat ${'$'}d/${'$'}f; fi
 done
@@ -43,6 +44,8 @@ data class Snapshot(
     val debug: Map<String, Map<String, Long>>,
     /** zram 设备名 -> /sys/block/<zramX>/sddc_stat 的字段（Crystal HybridSwap 内核才有） */
     val sddc: Map<String, Map<String, Long>> = emptyMap(),
+    /** /sys/kernel/mm/memcomp/sddc 的字段，按文件里的顺序 */
+    val memcompSddc: Map<String, Long> = emptyMap(),
     val raw: String,
 ) {
     val ratio: Double? get() = if (logical != null && compressed != null && compressed > 0) logical.toDouble() / compressed else null
@@ -84,6 +87,7 @@ object MemcompParser {
             psiSome = psi(sections["psi"], "some"),
             psiFull = psi(sections["psi"], "full"),
             debug = debug,
+            memcompSddc = keyValues(sections["memcomp_sddc"]),
             sddc = sections.filterKeys { it.startsWith("sddc:") }
                 .map { (k, v) -> k.removePrefix("sddc:") to keyValues(v) }
                 .filter { it.second.isNotEmpty() }
@@ -201,6 +205,26 @@ val SDDC_GROUPS = listOf(
         SddcField("integrity_skipped", "跳过校验"),
         SddcField("integrity_hash_failures", "哈希校验失败"),
     )),
+)
+
+/**
+ * /sys/kernel/mm/memcomp/sddc 的字段名到中文名。这个节点没有公开源码，格式是每行 "key value"，
+ * 含义是按字段名推断的；表里没有的字段按原名显示，以 _bytes 结尾的按字节显示。
+ */
+val MEMCOMP_SDDC_LABELS = mapOf(
+    "enabled" to "已启用",
+    "eligible" to "符合条件的页",
+    "candidates" to "候选",
+    "promoted" to "提升为引用",
+    "aliases" to "alias（完全相同）",
+    "delta_attempts" to "delta 尝试",
+    "deltas" to "delta（相似差分）",
+    "delta_bytes" to "delta 数据大小",
+    "splices" to "splices",
+    "busy" to "忙碌跳过 busy",
+    "proof_failures" to "校验失败",
+    "slab_bytes" to "元数据 slab 占用",
+    "index_bytes" to "索引占用",
 )
 
 /** /proc/meminfo 中要展示的字段 */

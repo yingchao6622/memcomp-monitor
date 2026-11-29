@@ -10,6 +10,7 @@ memcomp 替代了 zram，不建块设备，所以看不到 `/sys/block/zram0`；
 - 原始数据和池占用的实时曲线（1s / 2s / 5s 刷新）
 - 总内存、可用内存、池占比、swap 用量
 - 内核开启 `CONFIG_MEMCOMP_DEBUG_STATS=y` 时显示详细计数器：同值页、未压缩页、shmem 页、写回 swap、不可压缩、压缩失败等
+- memcomp 内核提供 `/sys/kernel/mm/memcomp/sddc` 时，显示其中全部字段（alias、delta、delta 大小、索引和 slab 占用等）
 - 使用 Crystal HybridSwap 内核（zram + SDDC，例如 whitewhale0612 的 OnePlus SM8750 内核）时，读取 `/sys/block/zram*/sddc_stat`，显示 SDDC 当前节省、alias / delta 数量与大小、命中率、观察队列和失败计数；没有这个节点时不显示该卡片
 - 原始输出，方便核对
 
