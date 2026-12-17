@@ -101,7 +101,9 @@ fun MonitorScreen(vm: MonitorViewModel) {
             banner(state)?.let { msg -> item { Banner(msg) } }
             item { OverviewCard(snap) }
             item { ChartCard(state, onInterval = vm::setInterval) }
-            if (snap?.memcompSddc?.isNotEmpty() == true) item { MemcompSddcCard(snap.memcompSddc) }
+            if (snap?.memcompSddc?.isNotEmpty() == true) item { MemcompSddcCard(snap) }
+            if (snap?.zms?.isNotEmpty() == true) item { ZmsCard(snap) }
+            if (snap?.adaptiveStatus?.isNotEmpty() == true) item { AdaptiveCard(snap.adaptiveStatus) }
             if (snap?.hasSddc == true) item { SddcCard(snap.sddc) }
             item { MemoryCard(snap) }
             item { PagingCard(snap, state.vmRates) }
@@ -176,13 +178,20 @@ private fun OverviewCard(snap: Snapshot?) {
                 Text("压缩概览", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Surface(shape = RoundedCornerShape(8.dp), color = cs.primary, contentColor = cs.onPrimary) {
                     Text(
-                        snap?.compressor ?: "–",
+                        if (snap?.compressor == "zstd" && snap.zstdLevel != null)
+                            "zstd (L${snap.zstdLevel})" else snap?.compressor ?: "–",
                         Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
             Spacer(Modifier.height(4.dp))
+            if (snap?.tiered == true) {
+                Text("分层：前台 LZ4 / 后台 ZSTD", style = MaterialTheme.typography.labelLarge)
+            }
+            snap?.asyncEnabled?.let { enabled ->
+                Text("kcompressd 异步：${if (enabled) "开" else "关"}", style = MaterialTheme.typography.labelLarge)
+            }
             val divider = cs.onPrimaryContainer.copy(alpha = 0.12f)
             OverviewRow("原始数据大小", formatBytes(snap?.logical), divider, first = true)
             OverviewRow("压缩后大小", formatBytes(snap?.compressed), divider)
@@ -363,7 +372,7 @@ private fun DebugCard(snap: Snapshot?) {
         Spacer(Modifier.height(8.dp))
         if (snap == null || !snap.hasDebug) {
             Text(
-                "内核没有开启 CONFIG_MEMCOMP_DEBUG_STATS，只能读到 stat 和 compressor 两项。" +
+                "内核没有开启 CONFIG_MEMCOMP_DEBUG_STATS。" +
                     "开启后这里会显示同值页、不可压缩页、写回 swap 等详细数据。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -446,28 +455,82 @@ private fun SddcCard(devices: Map<String, Map<String, Long>>) {
 }
 
 @Composable
-private fun MemcompSddcCard(v: Map<String, Long>) {
-    val cs = MaterialTheme.colorScheme
+private fun MemcompSddcCard(snap: Snapshot) {
+    val v = snap.memcompSddc
+    val aliases = v["aliases"]
+    val deltas = v["deltas"]
+    val eligible = v["eligible"]
+    val attempts = v["delta_attempts"]
+    val bytes = v["delta_bytes"]
+    val summary = buildList<Pair<String, String>> {
+        if (eligible != null && eligible > 0 && aliases != null && deltas != null) {
+            add("总命中率" to String.format(Locale.US, "%.1f%%", (aliases.toDouble() + deltas) * 100 / eligible))
+        }
+        if (attempts != null && attempts > 0 && deltas != null) {
+            add("差分成功率" to String.format(Locale.US, "%.1f%%", deltas * 100.0 / attempts))
+        }
+        if (deltas != null && deltas > 0 && bytes != null) {
+            add("平均差分大小" to formatBytes(bytes / deltas))
+        }
+        snap.sddcMetaBytes?.let { add("SDDC 总元数据" to formatBytes(it)) }
+        snap.netRatioWithSddc?.let { add("含元数据净压缩比" to String.format(Locale.US, "%.2f×", it)) }
+    }
     SectionCard {
         Text("memcomp SDDC", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
+        summary.forEachIndexed { i, (label, value) -> InfoRow(label, value, first = i == 0) }
+        Spacer(Modifier.height(8.dp))
+        Text("原始计数器", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         v.entries.forEachIndexed { i, (key, value) ->
             val text = when {
                 key == "enabled" -> if (value != 0L) "是" else "否"
                 key.endsWith("_bytes") -> formatBytes(value)
-                key == "deltas" -> String.format(Locale.US, "%,d", value) +
-                    (v["delta_attempts"]?.takeIf { it > 0 }?.let { String.format(Locale.US, "  (%.1f%%)", value * 100.0 / it) } ?: "")
                 else -> String.format(Locale.US, "%,d", value)
             }
             InfoRow(MEMCOMP_SDDC_LABELS[key] ?: key, text, first = i == 0)
         }
+    }
+}
+
+@Composable
+private fun ZmsCard(snap: Snapshot) {
+    val v = snap.zms
+    SectionCard {
+        Text("ZMS 闪存写回", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
-        Text(
-            "数据来自 /sys/kernel/mm/memcomp/sddc。这个节点没有公开源码，中文名是按字段名推断的；" +
-                "deltas 后括号里是 delta 成功数占尝试数的比例。",
-            style = MaterialTheme.typography.bodySmall,
-            color = cs.onSurfaceVariant,
-        )
+        v["enabled"]?.let { InfoRow("启用状态", if (it != 0L) "开" else "关", first = true) }
+        v["daily_limit_mb"]?.let { InfoRow("每日限额", "$it MB") }
+        v["lifetime_limit_mb"]?.let { InfoRow("累计上限", "$it MB") }
+        v["lifetime_written_mb"]?.let { InfoRow("累计写入", "$it MB") }
+        snap.zmsStats.forEach { (key, value) ->
+            InfoRow(key, String.format(Locale.US, "%,d", value))
+        }
+    }
+}
+
+@Composable
+private fun AdaptiveCard(v: Map<String, String>) {
+    val mode = when (val value = v["mode"]) {
+        "shadow" -> "影子观测"
+        "active" -> "主动接管"
+        else -> value ?: "–"
+    }
+    SectionCard {
+        Text("自适应免压缩", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        InfoRow("运行模式", mode, first = true)
+        if ("auto_exempt_cnt" in v || "auto_limit" in v) {
+            InfoRow("自动免压缩名额", "${v["auto_exempt_cnt"] ?: "–"} / ${v["auto_limit"] ?: "–"}")
+        }
+        if ("auto_exempt_mb" in v || "auto_budget_mb" in v) {
+            InfoRow("估算用量 / 预算", "${v["auto_exempt_mb"] ?: "–"} / ${v["auto_budget_mb"] ?: "–"} MiB")
+        }
+        v["mem_trip"]?.let { InfoRow("内存熔断", if (it == "1") "告警" else "正常") }
+        if ("psi_mask" in v && v["psi_mask"] != "0") {
+            val some = v["some"] ?: v["psi_some"] ?: "–"
+            val full = v["full"] ?: v["psi_full"] ?: "–"
+            InfoRow("亮屏 PSI 计数（some / full）", "$some / $full")
+        }
     }
 }
 

@@ -8,11 +8,24 @@ d=$MEMCOMP_DIR
 if [ ! -d ${'$'}d ]; then echo "##missing"; else
 echo "##stat"; cat ${'$'}d/stat
 echo "##compressor"; cat ${'$'}d/compressor
+if [ -r ${'$'}d/zstd_level ]; then echo "##zstd_level"; cat ${'$'}d/zstd_level; fi
+if [ -r ${'$'}d/tiered ]; then echo "##tiered"; cat ${'$'}d/tiered; fi
+if [ -r ${'$'}d/async_enabled ]; then echo "##async_enabled"; cat ${'$'}d/async_enabled; fi
+if [ -d ${'$'}d/zms ]; then
+  echo "##zms"
+  for f in enabled daily_limit_mb lifetime_limit_mb lifetime_written_mb; do
+    if [ -r ${'$'}d/zms/${'$'}f ]; then printf '%s %s\n' "${'$'}f" "${'$'}(cat ${'$'}d/zms/${'$'}f)"; fi
+  done
+  if [ -r ${'$'}d/zms/stats ]; then echo "##zms_stats"; cat ${'$'}d/zms/stats; fi
+fi
 if [ -r ${'$'}d/sddc ]; then echo "##memcomp_sddc"; cat ${'$'}d/sddc; fi
 for f in events packed_swap_events placement_events admission_events; do
   if [ -r ${'$'}d/${'$'}f ]; then echo "##${'$'}f"; cat ${'$'}d/${'$'}f; fi
 done
 echo "##ls"; ls ${'$'}d
+fi
+if [ -r /data/adb/sakura/adaptive/status.kv ]; then
+  echo "##adaptive_status"; cat /data/adb/sakura/adaptive/status.kv; echo
 fi
 echo "##meminfo"; cat /proc/meminfo
 echo "##vmstat"; grep -E '^(pswpin|pswpout|pgmajfault|pgfault|workingset_refault_anon|workingset_refault_file|pgsteal_kswapd|pgsteal_direct|allocstall_normal|allocstall_movable) ' /proc/vmstat
@@ -47,9 +60,23 @@ data class Snapshot(
     /** /sys/kernel/mm/memcomp/sddc 的字段，按文件里的顺序 */
     val memcompSddc: Map<String, Long> = emptyMap(),
     val raw: String,
+    val zstdLevel: Int? = null,
+    val tiered: Boolean? = null,
+    val asyncEnabled: Boolean? = null,
+    val zms: Map<String, Long> = emptyMap(),
+    val zmsStats: Map<String, Long> = emptyMap(),
+    val adaptiveStatus: Map<String, String> = emptyMap(),
 ) {
     val ratio: Double? get() = if (logical != null && compressed != null && compressed > 0) logical.toDouble() / compressed else null
     val effectiveRatio: Double? get() = if (logical != null && pool != null && pool > 0) logical.toDouble() / pool else null
+    val sddcMetaBytes: Long? get() = if (memcompSddc.isNotEmpty())
+        (memcompSddc["slab_bytes"] ?: 0L) + (memcompSddc["index_bytes"] ?: 0L) else null
+    val netRatioWithSddc: Double?
+        get() {
+            val meta = sddcMetaBytes ?: return null
+            val total = (pool ?: return null) + meta
+            return if (logical != null && total > 0) logical.toDouble() / total else null
+        }
     val saved: Long? get() = if (logical != null && pool != null) logical - pool else null
     val hasDebug: Boolean get() = debug.isNotEmpty()
     val hasSddc: Boolean get() = sddc.isNotEmpty()
@@ -93,17 +120,33 @@ object MemcompParser {
                 .filter { it.second.isNotEmpty() }
                 .toMap(),
             raw = text.trim(),
+            zstdLevel = sections["zstd_level"]?.firstOrNull()?.toIntOrNull(),
+            tiered = flag(sections["tiered"]),
+            asyncEnabled = flag(sections["async_enabled"]),
+            zms = keyValues(sections["zms"]),
+            zmsStats = keyValues(sections["zms_stats"]),
+            adaptiveStatus = sections["adaptive_status"].orEmpty().mapNotNull { line ->
+                val key = line.substringBefore('=').trim()
+                val value = line.substringAfter('=', "").trim()
+                if (key.isEmpty() || key.startsWith("#") || value.isEmpty()) null else key to value
+            }.toMap(),
         )
+    }
+
+    private fun flag(lines: List<String>?): Boolean? = when (lines?.firstOrNull()?.lowercase()) {
+        "1", "y", "true", "on" -> true
+        "0", "n", "false", "off" -> false
+        else -> null
     }
 
     private fun psi(lines: List<String>?, kind: String): Double? =
         lines?.firstOrNull { it.startsWith(kind) }
             ?.let { Regex("avg10=([0-9.]+)").find(it)?.groupValues?.get(1)?.toDoubleOrNull() }
 
-    /** 解析 "key value" 或 "Key:   value kB" 形式的行 */
+    /** 解析 "key value"、"key=value" 或 "Key:   value kB" 形式的行 */
     private fun keyValues(lines: List<String>?): Map<String, Long> {
         val out = LinkedHashMap<String, Long>()
-        val re = Regex("^([\\w.()]+):?\\s+(-?\\d+)")
+        val re = Regex("^([\\w.()]+)(?:\\s*[:=]\\s*|\\s+)(-?\\d+)")
         lines?.forEach { l -> re.find(l)?.let { m -> m.groupValues[2].toLongOrNull()?.let { out[m.groupValues[1]] = it } } }
         return out
     }
@@ -207,21 +250,18 @@ val SDDC_GROUPS = listOf(
     )),
 )
 
-/**
- * /sys/kernel/mm/memcomp/sddc 的字段名到中文名。这个节点没有公开源码，格式是每行 "key value"，
- * 含义是按字段名推断的；表里没有的字段按原名显示，以 _bytes 结尾的按字节显示。
- */
+/** memcomp SDDC v2 计数器。未知字段保留原名，_bytes 后缀表示字节数。 */
 val MEMCOMP_SDDC_LABELS = mapOf(
     "enabled" to "已启用",
     "eligible" to "符合条件的页",
     "candidates" to "候选",
-    "promoted" to "提升为引用",
+    "promoted" to "晋升为母页",
     "aliases" to "alias（完全相同）",
     "delta_attempts" to "delta 尝试",
     "deltas" to "delta（相似差分）",
     "delta_bytes" to "delta 数据大小",
-    "splices" to "splices",
-    "busy" to "忙碌跳过 busy",
+    "splices" to "母页续命 splices",
+    "busy" to "缓冲忙跳过",
     "proof_failures" to "校验失败",
     "slab_bytes" to "元数据 slab 占用",
     "index_bytes" to "索引占用",
