@@ -111,8 +111,8 @@ fun MonitorScreen(vm: MonitorViewModel) {
             item { RawCard(snap) }
             item {
                 Text(
-                    "数据来自 /sys/kernel/mm/memcomp。原始数据和压缩后两项包含已写回 swap 的条目，" +
-                        "不等于当前占用的 RAM；约节省 = 原始数据 − 内存占用（zsmalloc 池），仅作参考。",
+                    "原始数据和压缩后大小都包含已写回 swap 的数据，无法直接反映当前内存占用。" +
+                        "节省的内存按原始数据大小减去压缩池占用估算。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -125,7 +125,7 @@ fun MonitorScreen(vm: MonitorViewModel) {
 private fun banner(state: UiState): String? = when (state.status) {
     Status.LIVE -> if (state.snapshot?.present == false && state.snapshot.hasSddc)
         "没有找到 /sys/kernel/mm/memcomp，当前内核使用的是 zram（Crystal HybridSwap），下面只显示 SDDC 统计。" else null
-    Status.NO_ROOT -> "没有拿到 root 权限。请在 KernelSU / Magisk / APatch 中给本应用授予超级用户权限，然后重新打开。"
+    Status.NO_ROOT -> "应用还没有 root 权限。请在 KernelSU / Magisk / APatch 中给本应用授予超级用户权限，然后重新打开。"
     Status.MISSING -> "没有找到 /sys/kernel/mm/memcomp。当前内核可能没有启用 CONFIG_MEMCOMP，或者 memcomp 初始化失败（可在 dmesg 中搜索 \"memcomp:\"）。"
     Status.ERROR -> "读取失败：" + (state.error ?: "未知错误")
     else -> null
@@ -187,10 +187,13 @@ private fun OverviewCard(snap: Snapshot?) {
             }
             Spacer(Modifier.height(4.dp))
             if (snap?.tiered == true) {
-                Text("分层：前台 LZ4 / 后台 ZSTD", style = MaterialTheme.typography.labelLarge)
+                Text("分层压缩：前台 LZ4 · 后台 ZSTD", style = MaterialTheme.typography.labelLarge)
             }
             snap?.asyncEnabled?.let { enabled ->
-                Text("kcompressd 异步：${if (enabled) "开" else "关"}", style = MaterialTheme.typography.labelLarge)
+                Text("后台异步压缩：${if (enabled) "开" else "关"}", style = MaterialTheme.typography.labelLarge)
+            }
+            if (snap?.codecStats?.isNotEmpty() == true && (snap.tiered == true || snap.codecStats.size > 1)) {
+                TieredStats(snap)
             }
             val divider = cs.onPrimaryContainer.copy(alpha = 0.12f)
             OverviewRow("原始数据大小", formatBytes(snap?.logical), divider, first = true)
@@ -205,6 +208,25 @@ private fun OverviewCard(snap: Snapshot?) {
                 color = cs.onPrimaryContainer.copy(alpha = 0.8f),
             )
         }
+    }
+}
+
+@Composable
+private fun TieredStats(snap: Snapshot) {
+    for (stat in snap.codecStats) {
+        val codec = stat.name.uppercase(Locale.US)
+        val label = when {
+            snap.tiered == true && codec == "LZ4" -> "前台快速层 (LZ4)"
+            snap.tiered == true && codec == "ZSTD" -> "后台高压缩层 (ZSTD)"
+            else -> codec
+        }
+        val ratio = stat.ratio?.let { String.format(Locale.US, "%.2f×", it) } ?: "–"
+        Spacer(Modifier.height(8.dp))
+        Text(String.format(Locale.US, "%s · %,d 页", label, stat.pages), style = MaterialTheme.typography.labelLarge)
+        Text(
+            "$ratio · ${formatBytes(stat.origBytes)} → ${formatBytes(stat.compBytes)}",
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
@@ -368,7 +390,7 @@ private fun InfoRow(name: String, value: String, first: Boolean = false) {
 @Composable
 private fun DebugCard(snap: Snapshot?) {
     SectionCard {
-        Text("详细计数器", style = MaterialTheme.typography.titleMedium)
+        Text("详细计数", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
         if (snap == null || !snap.hasDebug) {
             Text(
@@ -402,7 +424,7 @@ private fun SddcCard(devices: Map<String, Map<String, Long>>) {
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("SDDC 相似性压缩", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text("SDDC 去重与差分", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Text(
                     if (more) "收起 ▴" else "全部 ▾",
                     style = MaterialTheme.typography.labelLarge,
@@ -421,7 +443,7 @@ private fun SddcCard(devices: Map<String, Map<String, Long>>) {
                 }
                 if (v["enabled"] == 0L) {
                     Text(
-                        "$dev 上的 SDDC 没有运行（内核未编入、当前压缩算法不支持 delta，或正在停止），数值都是 0。",
+                        "$dev 上的 SDDC 未运行。内核或当前压缩算法可能不支持差分，也可能正在停用 SDDC。",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )
@@ -444,9 +466,9 @@ private fun SddcCard(devices: Map<String, Map<String, Long>>) {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "数据来自 /sys/block/zramX/sddc_stat。alias 是与已有压缩流完全相同的页，只保留一份引用；" +
-                    "delta 是与引用相似的页，只存差分。当前节省 = 这些页原本的压缩大小减去现在实际占用；" +
-                    "累计类计数在 zram 重置后清零。",
+                "压缩后完全相同的页只存一份，相似的页只存与参考页的差异。" +
+                    "“当前节省”指这些页单独压缩时的大小减去现在的占用。" +
+                    "重置 zram 后，累计数据会清零。",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
             )
@@ -464,7 +486,7 @@ private fun MemcompSddcCard(snap: Snapshot) {
     val bytes = v["delta_bytes"]
     val summary = buildList<Pair<String, String>> {
         if (eligible != null && eligible > 0 && aliases != null && deltas != null) {
-            add("总命中率" to String.format(Locale.US, "%.1f%%", (aliases.toDouble() + deltas) * 100 / eligible))
+            add("去重/差分命中率" to String.format(Locale.US, "%.1f%%", (aliases.toDouble() + deltas) * 100 / eligible))
         }
         if (attempts != null && attempts > 0 && deltas != null) {
             add("差分成功率" to String.format(Locale.US, "%.1f%%", deltas * 100.0 / attempts))
@@ -472,15 +494,15 @@ private fun MemcompSddcCard(snap: Snapshot) {
         if (deltas != null && deltas > 0 && bytes != null) {
             add("平均差分大小" to formatBytes(bytes / deltas))
         }
-        snap.sddcMetaBytes?.let { add("SDDC 总元数据" to formatBytes(it)) }
-        snap.netRatioWithSddc?.let { add("含元数据净压缩比" to String.format(Locale.US, "%.2f×", it)) }
+        snap.sddcMetaBytes?.let { add("SDDC 额外内存开销" to formatBytes(it)) }
+        snap.netRatioWithSddc?.let { add("扣除开销净压缩比" to String.format(Locale.US, "%.2f×", it)) }
     }
     SectionCard {
         Text("memcomp SDDC", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
         summary.forEachIndexed { i, (label, value) -> InfoRow(label, value, first = i == 0) }
         Spacer(Modifier.height(8.dp))
-        Text("原始计数器", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Text("详细计数", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         v.entries.forEachIndexed { i, (key, value) ->
             val text = when {
                 key == "enabled" -> if (value != 0L) "是" else "否"
@@ -511,8 +533,8 @@ private fun ZmsCard(snap: Snapshot) {
 @Composable
 private fun AdaptiveCard(v: Map<String, String>) {
     val mode = when (val value = v["mode"]) {
-        "shadow" -> "影子观测"
-        "active" -> "主动接管"
+        "shadow" -> "仅观察"
+        "active" -> "自动调整"
         else -> value ?: "–"
     }
     SectionCard {
@@ -523,13 +545,13 @@ private fun AdaptiveCard(v: Map<String, String>) {
             InfoRow("自动免压缩名额", "${v["auto_exempt_cnt"] ?: "–"} / ${v["auto_limit"] ?: "–"}")
         }
         if ("auto_exempt_mb" in v || "auto_budget_mb" in v) {
-            InfoRow("估算用量 / 预算", "${v["auto_exempt_mb"] ?: "–"} / ${v["auto_budget_mb"] ?: "–"} MiB")
+            InfoRow("免压缩占用 / 上限", "${v["auto_exempt_mb"] ?: "–"} / ${v["auto_budget_mb"] ?: "–"} MiB")
         }
-        v["mem_trip"]?.let { InfoRow("内存熔断", if (it == "1") "告警" else "正常") }
+        v["mem_trip"]?.let { InfoRow("内存压力保护", if (it == "1") "告警" else "正常") }
         if ("psi_mask" in v && v["psi_mask"] != "0") {
             val some = v["some"] ?: v["psi_some"] ?: "–"
             val full = v["full"] ?: v["psi_full"] ?: "–"
-            InfoRow("亮屏 PSI 计数（some / full）", "$some / $full")
+            InfoRow("亮屏内存卡顿（轻 / 重）", "$some / $full")
         }
     }
 }
@@ -579,11 +601,11 @@ private fun PagingCard(snap: Snapshot?, rates: Map<String, Double>) {
         val psiSome = snap?.psiSome
         val psiFull = snap?.psiFull
         if (psiSome != null) {
-            InfoRow("内存压力 some（10 秒均值）", String.format(Locale.US, "%.2f%%", psiSome), first = true)
+            InfoRow("至少一个任务等待内存（近 10 秒）", String.format(Locale.US, "%.2f%%", psiSome), first = true)
             first = false
         }
         if (psiFull != null) {
-            InfoRow("内存压力 full（10 秒均值）", String.format(Locale.US, "%.2f%%", psiFull), first = first)
+            InfoRow("所有活跃任务等待内存（近 10 秒）", String.format(Locale.US, "%.2f%%", psiFull), first = first)
             first = false
         }
         val vm = snap?.vmstat.orEmpty()
@@ -604,7 +626,7 @@ private fun PagingCard(snap: Snapshot?, rates: Map<String, Double>) {
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "数值为开机以来的累计页数或次数，括号里是当前每秒变化量。",
+            "百分比表示等待内存的时间占比。页数和次数从开机起累计，括号内是每秒增量。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

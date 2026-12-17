@@ -1,34 +1,52 @@
 # memcomp 监视器
 
-一个 Material You 风格的 Android 应用，用来查看 [memcomp](https://github.com/nakixii/memcomp) 内存压缩的实时状态。
-memcomp 替代了 zram，不建块设备，所以看不到 `/sys/block/zram0`；它的统计在 `/sys/kernel/mm/memcomp/`。
+这款 Android 应用可以实时查看 [memcomp](https://github.com/nakixii/memcomp) 压缩了多少数据、占用多少内存，以及不同压缩算法各自的效果。界面采用 Material You 风格，Android 12 及以上可跟随壁纸取色。
 
-## 显示内容
+memcomp 替代 zram 后不再创建块设备。应用直接从 `/sys/kernel/mm/memcomp/` 读取统计数据。
 
-- 压缩比（原始 ÷ 压缩后）、有效压缩比（原始 ÷ 池占用）、约节省内存
-- 原始数据、压缩后大小、zsmalloc 池占用、压缩算法，以及可用时的 ZSTD 等级（`zstd_level`）、前台 LZ4 / 后台 ZSTD 分层（`tiered`）和 kcompressd 异步状态（`async_enabled`）
-- 原始数据和池占用的实时曲线（1s / 2s / 5s 刷新）
-- 总内存、可用内存、池占比、swap 用量
-- 内核开启 `CONFIG_MEMCOMP_DEBUG_STATS=y` 时显示详细计数器：同值页、未压缩页、shmem 页、写回 swap、不可压缩、压缩失败等
-- memcomp SDDC v2 显示全部原始计数器、总命中率、差分成功率、平均差分大小、元数据总量和净压缩比（原始数据 ÷（池占用 + slab + 索引））
-- ZMS 闪存写回显示启用状态、每日限额、累计上限、累计写入量和可用的写回统计
-- 自适应免压缩显示运行模式、自动名额、估算预算、内存熔断状态和亮屏 PSI 计数。没有 `/data/adb/sakura/adaptive/status.kv` 时隐藏此卡片
-- 使用 Crystal HybridSwap 内核（zram + SDDC，例如 whitewhale0612 的 OnePlus SM8750 内核）时，读取 `/sys/block/zram*/sddc_stat`，显示 SDDC 当前节省、alias / delta 数量与大小、命中率、观察队列和失败计数；没有这个节点时不显示该卡片
-- 原始输出，方便核对
+## 怎么看压缩比
 
-## 要求
+“压缩概览”会显示当前压缩算法、整体压缩比和压缩池占用。内核提供相关信息时，还能看到 ZSTD 压缩等级、分层压缩和后台异步压缩的开关状态。
 
-- 内核启用了 `CONFIG_MEMCOMP=y`
-- root（KernelSU / Magisk / APatch 均可）。普通应用会被 SELinux 拦住，读不了 sysfs。
-- Android 8.0 及以上；Android 12+ 跟随壁纸取色
+开启分层压缩后，如果内核提供 `/sys/kernel/mm/memcomp/codec_stats`，就能分别查看每层的页数、压缩比和压缩前后的大小。例如：
 
-## 获取 APK
+| 压缩层 | 页数 | 压缩比 | 压缩前 → 压缩后 |
+| --- | ---: | ---: | ---: |
+| 前台快速层 (LZ4) | 1,200 | 2.66× | 4.69 MB → 1.76 MB |
+| 后台高压缩层 (ZSTD) | 45,000 | 3.82× | 176 MB → 46.0 MB |
 
-每次推送到 `main`，GitHub Actions 会编译出 APK，在 Actions 运行页面底部的 Artifacts 里下载 `memcomp-monitor-apk`。
-推送 `v*` 标签时还会创建 Release 并附上 APK。
+未开启分层压缩时，如果内核列出了多种算法，概览也会按算法分别显示。旧内核没有 `codec_stats` 时，应用会自动略过这部分。压缩后大小为 0 时，压缩比显示为“–”。
 
-所有版本都用仓库里的 `keystore/monitor.jks` 签名，所以新版本可以直接覆盖安装。这把密钥是公开的，只适合自用。
+- **压缩比**用原始大小除以压缩后大小。每层只用该层的数据计算。
+- **有效压缩比**用原始大小除以 zsmalloc 压缩池的内存占用。
+- **扣除开销净压缩比**还会把 SDDC 的元数据和查找索引占用一起算入分母。
 
-## 注意
+`stat` 中的原始大小和压缩后大小都包含已写回 swap 的数据。“约节省”按原始大小减去压缩池占用估算，仅供参考。
 
-`stat` 里的原始数据和压缩后两项包含已写回 swap 的条目，不等于当前占用的 RAM；“约节省内存”按 原始数据 − 池占用 估算，仅作参考。
+## 还能看什么
+
+| 功能 | 显示内容 |
+| --- | --- |
+| 实时曲线 | 原始数据大小和压缩池占用的变化，可选每 1、2 或 5 秒刷新 |
+| 内存与换页 | 总内存、可用内存、压缩池占比、swap 用量、换入换出速度和内存压力 |
+| memcomp SDDC v2 | 去重/差分命中率、差分成功率、平均差分大小、额外内存开销、净压缩比和详细计数 |
+| ZMS 闪存写回 | 开关状态、每日限额、累计上限、已写入总量和写回统计 |
+| 自适应免压缩 | 运行模式、自动免压缩名额、估算占用与上限、内存压力保护和亮屏时的轻重卡顿次数 |
+| 详细计数 | 同值页、未压缩页、共享内存页、写回 swap 和压缩失败等，需内核开启 `CONFIG_MEMCOMP_DEBUG_STATS=y` |
+| 原始输出 | 展开后可直接核对内核返回的数据 |
+
+自适应免压缩卡片仅在能读到 `/data/adb/sakura/adaptive/status.kv` 中的状态信息时显示。
+
+使用 Crystal HybridSwap（zram + SDDC）的设备也可以查看 SDDC 统计。应用从 `/sys/block/zram*/sddc_stat` 读取当前节省的内存、重复页和差分页的数量与大小、命中率、观察队列和失败次数。没有这些数据时，卡片会自动隐藏。
+
+## 使用要求
+
+- Android 8.0 及以上。
+- 查看 memcomp 统计需要内核启用 `CONFIG_MEMCOMP=y`。
+- 请在 KernelSU、Magisk 或 APatch 中授予应用 root 权限，以便读取系统统计。
+
+## 下载与更新
+
+每次推送到 `main` 后，GitHub Actions 都会构建 APK。打开对应的运行记录，在页面底部的 Artifacts 中下载 `memcomp-monitor-apk`。推送 `v*` 标签后，也可以直接从 Releases 下载 APK。
+
+所有版本都用仓库里的 `keystore/monitor.jks` 签名，可以直接覆盖安装。签名密钥已公开，请只安装来源可信的 APK。

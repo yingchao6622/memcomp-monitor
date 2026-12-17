@@ -11,6 +11,7 @@ echo "##compressor"; cat ${'$'}d/compressor
 if [ -r ${'$'}d/zstd_level ]; then echo "##zstd_level"; cat ${'$'}d/zstd_level; fi
 if [ -r ${'$'}d/tiered ]; then echo "##tiered"; cat ${'$'}d/tiered; fi
 if [ -r ${'$'}d/async_enabled ]; then echo "##async_enabled"; cat ${'$'}d/async_enabled; fi
+if [ -r ${'$'}d/codec_stats ]; then echo "##codec_stats"; cat ${'$'}d/codec_stats; fi
 if [ -d ${'$'}d/zms ]; then
   echo "##zms"
   for f in enabled daily_limit_mb lifetime_limit_mb lifetime_written_mb; do
@@ -34,6 +35,10 @@ for f in /sys/block/zram*/sddc_stat; do
   if [ -r ${'$'}f ]; then z=${'$'}{f#/sys/block/}; echo "##sddc:${'$'}{z%%/*}"; cat ${'$'}f; fi
 done
 """.trimIndent()
+
+data class CodecStat(val name: String, val pages: Long, val origBytes: Long, val compBytes: Long) {
+    val ratio: Double? get() = if (compBytes > 0) origBytes.toDouble() / compBytes else null
+}
 
 data class Snapshot(
     val time: Long,
@@ -66,6 +71,7 @@ data class Snapshot(
     val zms: Map<String, Long> = emptyMap(),
     val zmsStats: Map<String, Long> = emptyMap(),
     val adaptiveStatus: Map<String, String> = emptyMap(),
+    val codecStats: List<CodecStat> = emptyList(),
 ) {
     val ratio: Double? get() = if (logical != null && compressed != null && compressed > 0) logical.toDouble() / compressed else null
     val effectiveRatio: Double? get() = if (logical != null && pool != null && pool > 0) logical.toDouble() / pool else null
@@ -123,6 +129,15 @@ object MemcompParser {
             zstdLevel = sections["zstd_level"]?.firstOrNull()?.toIntOrNull(),
             tiered = flag(sections["tiered"]),
             asyncEnabled = flag(sections["async_enabled"]),
+            codecStats = sections["codec_stats"].orEmpty().mapNotNull { line ->
+                val fields = line.split(Regex("\\s+"))
+                if (fields.size != 4) return@mapNotNull null
+                val pages = fields[1].toLongOrNull() ?: return@mapNotNull null
+                val orig = fields[2].toLongOrNull() ?: return@mapNotNull null
+                val comp = fields[3].toLongOrNull() ?: return@mapNotNull null
+                if (pages < 0 || orig < 0 || comp < 0) return@mapNotNull null
+                CodecStat(fields[0], pages, orig, comp)
+            },
             zms = keyValues(sections["zms"]),
             zmsStats = keyValues(sections["zms_stats"]),
             adaptiveStatus = sections["adaptive_status"].orEmpty().mapNotNull { line ->
@@ -172,20 +187,20 @@ data class DebugField(val file: String, val key: String, val label: String, val 
 val DEBUG_FIELDS = listOf(
     DebugField("events", "enabled", "已启用", bool = true),
     DebugField("events", "samefill_pages", "同值页（无需存储）", pages = true),
-    DebugField("events", "raw_pages", "未压缩存储页", pages = true),
+    DebugField("events", "raw_pages", "未压缩页", pages = true),
     DebugField("events", "shmem_pages", "shmem / tmpfs 页", pages = true),
     DebugField("events", "folio_owner_pages", "保留 folio 的页", pages = true),
     DebugField("events", "pending_pages", "待处理页", pages = true),
     DebugField("events", "swapped_entries", "已写回 swap 的条目"),
-    DebugField("events", "incompressible", "不可压缩事件"),
+    DebugField("events", "incompressible", "无法压缩次数"),
     DebugField("events", "compress_fail", "压缩失败"),
     DebugField("events", "zs_fail", "zsmalloc 分配失败"),
     DebugField("events", "comp_ctx_count", "压缩上下文数"),
     DebugField("packed_swap_events", "writeback_pool_pages", "池占用页数", pages = true),
     DebugField("packed_swap_events", "writeback_payloads", "写回 swap 的条目"),
     DebugField("packed_swap_events", "writeback_packed_payloads", "打包写回的条目"),
-    DebugField("packed_swap_events", "writeback_gate_open", "写回闸门", bool = true),
-    DebugField("placement_events", "compress", "压缩尝试"),
+    DebugField("packed_swap_events", "writeback_gate_open", "允许写回", bool = true),
+    DebugField("placement_events", "compress", "尝试压缩次数"),
     DebugField("placement_events", "normal_swap_fallback", "回退到普通 swap"),
 )
 
@@ -198,33 +213,33 @@ data class SddcField(val key: String, val label: String, val bytes: Boolean = fa
 data class SddcGroup(val title: String, val fields: List<SddcField>)
 
 val SDDC_GROUPS = listOf(
-    SddcGroup("当前驻留", listOf(
+    SddcGroup("当前占用", listOf(
         SddcField("enabled", "SDDC 运行中", bool = true),
         SddcField("saved_bytes", "当前节省", bytes = true),
         SddcField("refs", "引用对象数"),
         SddcField("ref_bytes", "引用对象大小", bytes = true),
-        SddcField("aliases", "alias 槽（完全相同）"),
-        SddcField("deltas", "delta 槽（相似差分）"),
-        SddcField("delta_bytes", "delta 数据大小", bytes = true),
-        SddcField("wb_aliases", "已写回 ZMS 的 alias"),
-        SddcField("wb_alias_bytes", "已写回 alias 大小", bytes = true),
-        SddcField("wb_deltas", "已写回 ZMS 的 delta"),
-        SddcField("wb_delta_bytes", "已写回 delta 大小", bytes = true),
+        SddcField("aliases", "完全相同页"),
+        SddcField("deltas", "差分页"),
+        SddcField("delta_bytes", "差分数据大小", bytes = true),
+        SddcField("wb_aliases", "已写回 ZMS 的重复页"),
+        SddcField("wb_alias_bytes", "已写回的重复页大小", bytes = true),
+        SddcField("wb_deltas", "已写回 ZMS 的差分页"),
+        SddcField("wb_delta_bytes", "已写回的差分页大小", bytes = true),
         SddcField("wb_ref_pins", "写回占用的引用"),
         SddcField("wb_ref_pin_bytes", "写回占用的引用大小", bytes = true),
     )),
     SddcGroup("累计效果", listOf(
         SddcField("saved_bytes_total", "累计节省", bytes = true),
-        SddcField("alias_attempts", "alias 尝试"),
-        SddcField("alias_hits", "alias 命中"),
-        SddcField("delta_attempts", "delta 尝试"),
-        SddcField("delta_matches", "delta 相似候选"),
-        SddcField("delta_hits", "delta 命中"),
-        SddcField("delta_no_gain", "delta 无收益"),
-        SddcField("delta_small_rejects", "过小未做 delta"),
-        SddcField("released_aliases", "已释放 alias"),
-        SddcField("released_deltas", "已释放 delta"),
-        SddcField("released_saved_bytes", "已释放的节省量", bytes = true),
+        SddcField("alias_attempts", "尝试去重"),
+        SddcField("alias_hits", "去重命中"),
+        SddcField("delta_attempts", "尝试差分"),
+        SddcField("delta_matches", "找到相似页"),
+        SddcField("delta_hits", "差分命中"),
+        SddcField("delta_no_gain", "差分未节省空间"),
+        SddcField("delta_small_rejects", "数据太小，跳过差分"),
+        SddcField("released_aliases", "已释放的重复页"),
+        SddcField("released_deltas", "已释放的差分页"),
+        SddcField("released_saved_bytes", "已释放页面曾节省的空间", bytes = true),
     )),
     SddcGroup("观察队列", listOf(
         SddcField("pending", "待处理"),
@@ -242,7 +257,7 @@ val SDDC_GROUPS = listOf(
         SddcField("conversion_failures", "转换失败"),
         SddcField("decode_failures", "解码失败"),
         SddcField("flatten_failures", "写回前还原失败"),
-        SddcField("limit_rejects", "内存上限拒绝"),
+        SddcField("limit_rejects", "达到内存上限后跳过"),
         SddcField("integrity_checks", "完整性校验"),
         SddcField("integrity_failures", "完整性校验失败"),
         SddcField("integrity_skipped", "跳过校验"),
@@ -253,18 +268,18 @@ val SDDC_GROUPS = listOf(
 /** memcomp SDDC v2 计数器。未知字段保留原名，_bytes 后缀表示字节数。 */
 val MEMCOMP_SDDC_LABELS = mapOf(
     "enabled" to "已启用",
-    "eligible" to "符合条件的页",
-    "candidates" to "候选",
-    "promoted" to "晋升为母页",
-    "aliases" to "alias（完全相同）",
-    "delta_attempts" to "delta 尝试",
-    "deltas" to "delta（相似差分）",
-    "delta_bytes" to "delta 数据大小",
-    "splices" to "母页续命 splices",
-    "busy" to "缓冲忙跳过",
+    "eligible" to "参与去重页",
+    "candidates" to "命中候选",
+    "promoted" to "存为参考母页",
+    "aliases" to "完全相同页",
+    "delta_attempts" to "尝试相似差分",
+    "deltas" to "成功相似差分",
+    "delta_bytes" to "差分数据大小",
+    "splices" to "母页共享保留",
+    "busy" to "繁忙跳过",
     "proof_failures" to "校验失败",
-    "slab_bytes" to "元数据 slab 占用",
-    "index_bytes" to "索引占用",
+    "slab_bytes" to "元数据结构占用",
+    "index_bytes" to "查找索引占用",
 )
 
 /** /proc/meminfo 中要展示的字段 */
@@ -300,12 +315,12 @@ val MEMINFO_FIELDS = listOf(
 data class VmField(val key: String, val label: String)
 
 val VMSTAT_FIELDS = listOf(
-    VmField("pswpout", "换出页 pswpout"),
-    VmField("pswpin", "换入页 pswpin"),
-    VmField("workingset_refault_anon", "匿名页回填 refault"),
-    VmField("workingset_refault_file", "文件页回填 refault"),
-    VmField("pgmajfault", "主缺页 majfault"),
+    VmField("pswpout", "换出页数"),
+    VmField("pswpin", "换入页数"),
+    VmField("workingset_refault_anon", "匿名页回收后再次访问"),
+    VmField("workingset_refault_file", "文件页回收后再次访问"),
+    VmField("pgmajfault", "主缺页次数"),
     VmField("pgsteal_kswapd", "kswapd 回收页"),
     VmField("pgsteal_direct", "直接回收页"),
-    VmField("allocstall_normal", "分配卡顿 allocstall"),
+    VmField("allocstall_normal", "内存分配停顿次数"),
 )
