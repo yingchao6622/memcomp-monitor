@@ -270,6 +270,7 @@ val MEMCOMP_SDDC_LABELS = mapOf(
     "enabled" to "已启用",
     "eligible" to "参与去重页",
     "candidates" to "命中候选",
+    "weak_filtered" to "弱投票预过滤",
     "promoted" to "存为参考母页",
     "aliases" to "完全相同页",
     "delta_attempts" to "尝试相似差分",

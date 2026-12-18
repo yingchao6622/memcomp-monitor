@@ -482,11 +482,20 @@ private fun MemcompSddcCard(snap: Snapshot) {
     val aliases = v["aliases"]
     val deltas = v["deltas"]
     val eligible = v["eligible"]
+    val weakFiltered = v["weak_filtered"]
+    val candidates = v["candidates"]
     val attempts = v["delta_attempts"]
     val bytes = v["delta_bytes"]
     val summary = buildList<Pair<String, String>> {
         if (eligible != null && eligible > 0 && aliases != null && deltas != null) {
             add("去重/差分命中率" to String.format(Locale.US, "%.1f%%", (aliases.toDouble() + deltas) * 100 / eligible))
+        }
+        if (weakFiltered != null && weakFiltered > 0) {
+            val count = String.format(Locale.US, "%,d 页", weakFiltered)
+            val share = if (candidates != null && candidates > 0) {
+                String.format(Locale.US, " (%.1f%%)", weakFiltered * 100.0 / candidates)
+            } else ""
+            add(MEMCOMP_SDDC_LABELS.getValue("weak_filtered") to count + share)
         }
         if (attempts != null && attempts > 0 && deltas != null) {
             add("差分成功率" to String.format(Locale.US, "%.1f%%", deltas * 100.0 / attempts))
