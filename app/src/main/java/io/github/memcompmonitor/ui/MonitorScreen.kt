@@ -107,6 +107,7 @@ fun MonitorScreen(vm: MonitorViewModel) {
             if (snap?.hasSddc == true) item { SddcCard(snap.sddc) }
             item { MemoryCard(snap) }
             item { PagingCard(snap, state.vmRates) }
+            item { KcompressdCard(snap) }
             item { DebugCard(snap) }
             item { RawCard(snap) }
             item {
@@ -636,6 +637,69 @@ private fun PagingCard(snap: Snapshot?, rates: Map<String, Double>) {
         Spacer(Modifier.height(4.dp))
         Text(
             "百分比表示等待内存的时间占比。页数和次数从开机起累计，括号内是每秒增量。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun KcompressdCard(snap: Snapshot?) {
+    SectionCard {
+        Text("kcompressd 异步压缩", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        val threads = snap?.kcompressdThreads.orEmpty()
+        InfoRow(
+            "线程状态",
+            if (threads.isNotEmpty()) "运行中 · ${threads.size} 个线程" else "未找到",
+            first = true,
+        )
+        InfoRow(
+            "异步压缩开关",
+            when (snap?.asyncEnabled) {
+                null -> "–"
+                true -> "开"
+                false -> "关"
+            },
+        )
+        snap?.deferBatchPages?.let {
+            InfoRow("批量提交阈值", "$it 页")
+        }
+        threads.forEach { t ->
+            InfoRow(
+                "线程 pid ${t.pid}",
+                String.format(Locale.US, "累计 CPU %.1f 秒", t.ticks / 100.0),
+            )
+        }
+        val ev = snap?.debug?.get("events").orEmpty()
+        val batches = ev["async_batches"]
+        if (batches != null) {
+            fun avgUs(key: String): String {
+                val ns = ev[key] ?: return "–"
+                return if (batches > 0) String.format(Locale.US, "%.0f µs", ns / 1000.0 / batches) else "–"
+            }
+            fun maxUs(key: String): String =
+                ev[key]?.let { String.format(Locale.US, "%.0f µs", it / 1000.0) } ?: "–"
+            InfoRow("异步批次数", String.format(Locale.US, "%,d", batches))
+            ev["async_compressible_pages"]?.let {
+                InfoRow("待压缩页数", String.format(Locale.US, "%,d 页", it))
+            }
+            InfoRow("每批平均排队", avgUs("async_queue_ns"))
+            InfoRow("每批平均压缩", avgUs("async_work_ns") + " · 峰值 " + maxUs("async_work_max_ns"))
+            InfoRow("kswapd 每批等待", avgUs("async_wait_ns") + " · 峰值 " + maxUs("async_wait_max_ns"))
+            ev["async_queue_fail"]?.let {
+                InfoRow("交接失败（退回同步）", String.format(Locale.US, "%,d", it))
+            }
+            ev["async_pool_empty"]?.let {
+                InfoRow("批次耗尽（退回同步）", String.format(Locale.US, "%,d", it))
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (threads.isEmpty())
+                "当前内核未检测到 kcompressd 线程，异步压缩可能未启用或不支持。"
+            else
+                "kswapd 填满阈值页数后将批次交给 kcompressd 在其他核心并行压缩；等待时间越短，回收越不易卡顿。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

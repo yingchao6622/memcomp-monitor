@@ -11,6 +11,7 @@ echo "##compressor"; cat ${'$'}d/compressor
 if [ -r ${'$'}d/zstd_level ]; then echo "##zstd_level"; cat ${'$'}d/zstd_level; fi
 if [ -r ${'$'}d/tiered ]; then echo "##tiered"; cat ${'$'}d/tiered; fi
 if [ -r ${'$'}d/async_enabled ]; then echo "##async_enabled"; cat ${'$'}d/async_enabled; fi
+if [ -r ${'$'}d/defer_batch_pages ]; then echo "##defer_batch_pages"; cat ${'$'}d/defer_batch_pages; fi
 if [ -r ${'$'}d/codec_stats ]; then echo "##codec_stats"; cat ${'$'}d/codec_stats; fi
 if [ -d ${'$'}d/zms ]; then
   echo "##zms"
@@ -31,6 +32,11 @@ fi
 echo "##meminfo"; cat /proc/meminfo
 echo "##vmstat"; grep -E '^(pswpin|pswpout|pgmajfault|pgfault|workingset_refault_anon|workingset_refault_file|pgsteal_kswapd|pgsteal_direct|allocstall_normal|allocstall_movable) ' /proc/vmstat
 echo "##psi"; cat /proc/pressure/memory
+echo "##kcompressd"
+for p in ${'$'}(grep -lxE 'kcompressd([0-9]+)?' /proc/[0-9]*/comm 2>/dev/null); do
+  p=${'$'}{p%/comm}
+  awk -v id="${'$'}{p#/proc/}" '{print id, ${'$'}14 + ${'$'}15}' "${'$'}p/stat" 2>/dev/null
+done
 for f in /sys/block/zram*/sddc_stat; do
   if [ -r ${'$'}f ]; then z=${'$'}{f#/sys/block/}; echo "##sddc:${'$'}{z%%/*}"; cat ${'$'}f; fi
 done
@@ -39,6 +45,8 @@ done
 data class CodecStat(val name: String, val pages: Long, val origBytes: Long, val compBytes: Long) {
     val ratio: Double? get() = if (compBytes > 0) origBytes.toDouble() / compBytes else null
 }
+
+data class KcompressdThread(val pid: Long, val ticks: Long)
 
 data class Snapshot(
     val time: Long,
@@ -68,6 +76,8 @@ data class Snapshot(
     val zstdLevel: Int? = null,
     val tiered: Boolean? = null,
     val asyncEnabled: Boolean? = null,
+    val deferBatchPages: Int? = null,
+    val kcompressdThreads: List<KcompressdThread> = emptyList(),
     val zms: Map<String, Long> = emptyMap(),
     val zmsStats: Map<String, Long> = emptyMap(),
     val adaptiveStatus: Map<String, String> = emptyMap(),
@@ -129,6 +139,15 @@ object MemcompParser {
             zstdLevel = sections["zstd_level"]?.firstOrNull()?.toIntOrNull(),
             tiered = flag(sections["tiered"]),
             asyncEnabled = flag(sections["async_enabled"]),
+            deferBatchPages = sections["defer_batch_pages"]?.firstOrNull()?.toIntOrNull(),
+            kcompressdThreads = sections["kcompressd"].orEmpty().mapNotNull { line ->
+                val fields = line.split(Regex("\\s+"))
+                if (fields.size != 2) return@mapNotNull null
+                val pid = fields[0].toLongOrNull() ?: return@mapNotNull null
+                val ticks = fields[1].toLongOrNull() ?: return@mapNotNull null
+                if (pid <= 0 || ticks < 0) return@mapNotNull null
+                KcompressdThread(pid, ticks)
+            },
             codecStats = sections["codec_stats"].orEmpty().mapNotNull { line ->
                 val fields = line.split(Regex("\\s+"))
                 if (fields.size != 4) return@mapNotNull null
